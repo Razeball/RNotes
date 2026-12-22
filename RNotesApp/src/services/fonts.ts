@@ -86,17 +86,21 @@ export function useFontLibrary(): FontLibraryState {
  */
 const registered = new Map<string, FontFace>()
 
+function makeFontFace(family: string, face: ImportedFace): FontFace {
+  const weight = face.weightMin === face.weightMax ? `${face.weightMin}` : `${face.weightMin} ${face.weightMax}`
+  return new FontFace(family, `url("${convertFileSrc(face.path)}")`, {
+    weight,
+    style: face.italic ? 'italic' : 'normal',
+  })
+}
+
 function registerFaces(families: ImportedFamily[]) {
   const wanted = new Set<string>()
   for (const family of families) {
     for (const face of family.faces) {
       wanted.add(face.path)
       if (registered.has(face.path)) continue
-      const weight = face.weightMin === face.weightMax ? `${face.weightMin}` : `${face.weightMin} ${face.weightMax}`
-      const fontFace = new FontFace(family.name, `url("${convertFileSrc(face.path)}")`, {
-        weight,
-        style: face.italic ? 'italic' : 'normal',
-      })
+      const fontFace = makeFontFace(family.name, face)
       registered.set(face.path, fontFace)
       document.fonts.add(fontFace)
       fontFace.load().catch((error) => console.error(`Could not load the font ${family.name}:`, error))
@@ -134,6 +138,75 @@ export async function importFonts(fromFolder: boolean, title: string, filterLabe
 export async function deleteFontFamily(name: string): Promise<void> {
   await invoke('delete_font_family', { name })
   await loadFontLibrary()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fonts inside documents
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Faces that came inside opened documents. Kept apart from `registered`: `registerFaces` drops
+ * anything the library does not list, and these are deliberately not in the library.
+ */
+const documentFaces = new Map<string, FontFace>()
+
+/** Families already offered for installing this session, so reopening a file does not ask again. */
+const offered = new Set<string>()
+
+let pendingInstall: string[] = []
+const pendingListeners = new Set<() => void>()
+const subscribePending = (listener: () => void) => {
+  pendingListeners.add(listener)
+  return () => pendingListeners.delete(listener)
+}
+const setPendingInstall = (next: string[]) => {
+  pendingInstall = next
+  pendingListeners.forEach((listener) => listener())
+}
+
+/** The document fonts waiting for the user to say whether to install them. */
+export function usePendingDocumentFonts(): string[] {
+  return useSyncExternalStore(subscribePending, () => pendingInstall)
+}
+
+/**
+ * Takes in the fonts an opened document carries and RNotes does not have installed (Rust already
+ * kept them for this session): registers them so the document renders in them right away, and
+ * queues them for the install prompt. Several documents opening together add up to one prompt.
+ */
+export function adoptDocumentFonts(families: ImportedFamily[] | undefined): void {
+  if (!families?.length) return
+  for (const family of families) {
+    for (const face of family.faces) {
+      if (documentFaces.has(face.path)) continue
+      const fontFace = makeFontFace(family.name, face)
+      documentFaces.set(face.path, fontFace)
+      document.fonts.add(fontFace)
+      fontFace.load().catch((error) => console.error(`Could not load the font ${family.name}:`, error))
+    }
+  }
+  const fresh = families.map((family) => family.name).filter((name) => !offered.has(name.toLowerCase()))
+  if (!fresh.length) return
+  fresh.forEach((name) => offered.add(name.toLowerCase()))
+  setPendingInstall([...pendingInstall, ...fresh])
+}
+
+export function dismissDocumentFonts(): void {
+  setPendingInstall([])
+}
+
+/**
+ * Copies the pending document fonts into the library and adds them to the toolbar, the same place
+ * an import through the font window puts a family it ticks.
+ */
+export async function installDocumentFonts(): Promise<ImportReport> {
+  const names = pendingInstall
+  const report = await invoke<ImportReport>('install_document_fonts', { names })
+  setPendingInstall([])
+  await loadFontLibrary()
+  const added = report.added.filter((name) => !state.enabled.includes(name))
+  if (added.length) await saveEnabledFonts([...state.enabled, ...added])
+  return report
 }
 
 export interface SystemFamily {

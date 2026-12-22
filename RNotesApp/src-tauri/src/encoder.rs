@@ -1,4 +1,4 @@
-use crate::document_model::{Node, TextNode, TableRow, TableCell, ListItemNode, Alignment, ImageSize, DocumentMeta, ViewMode};
+use crate::document_model::{Node, TextNode, TableRow, TableCell, ListItemNode, Alignment, ImageSize, DocumentMeta, ViewMode, EmbeddedFont};
 use std::io::{Write, Result, Error, ErrorKind};
 
 // Every tag, flag bit and the version live in format.rs, shared with the other half.
@@ -12,11 +12,19 @@ pub fn encode_document(nodes: &[Node]) -> Result<Vec<u8>> {
 
 
 pub fn encode_document_with_meta(nodes: &[Node], meta: &DocumentMeta) -> Result<Vec<u8>> {
+    encode_document_with_fonts(nodes, meta, &[])
+}
+
+/// The whole document: metadata, nodes, then (v5) the fonts it carries. The font block comes last so
+/// everything before it is laid out exactly as in v4.
+pub fn encode_document_with_fonts(nodes: &[Node], meta: &DocumentMeta, fonts: &[EmbeddedFont]) -> Result<Vec<u8>> {
     let mut buffer = Vec::new();
       
     buffer.write_all(MAGIC)?;
-    
-    buffer.write_all(&[VERSION])?;
+
+    // A file without fonts is written as the version before them, so older RNotes still open it.
+    let embeds_fonts = fonts.iter().any(|font| !font.faces.is_empty() && !font.family.is_empty());
+    buffer.write_all(&[if embeds_fonts { VERSION } else { VERSION_WITHOUT_FONTS }])?;
 
 
     let view_mode_byte: u8 = match meta.view_mode {
@@ -46,8 +54,44 @@ pub fn encode_document_with_meta(nodes: &[Node], meta: &DocumentMeta) -> Result<
     for node in nodes {
         encode_node(&mut buffer, node)?;
     }
-    
+
+    if embeds_fonts {
+        encode_fonts(&mut buffer, fonts)?;
+    }
+
     Ok(buffer)
+}
+
+/// `u16` family count, then per family a `u8`-prefixed name and a `u8` face count, then per face its
+/// weight range (`u16` each), a flag byte and the file's bytes behind a `u32` length.
+fn encode_fonts(buffer: &mut Vec<u8>, fonts: &[EmbeddedFont]) -> Result<()> {
+    let fonts: Vec<&EmbeddedFont> = fonts
+        .iter()
+        .filter(|font| !font.faces.is_empty() && !font.family.is_empty())
+        .collect();
+    if fonts.len() > u16::MAX as usize {
+        return Err(Error::new(ErrorKind::InvalidInput, "Too many embedded fonts"));
+    }
+    buffer.write_all(&(fonts.len() as u16).to_le_bytes())?;
+    for font in fonts {
+        let name = font.family.as_bytes();
+        if name.len() > u8::MAX as usize || font.faces.len() > u8::MAX as usize {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("Font family too large to embed: {}", font.family)));
+        }
+        buffer.write_all(&[name.len() as u8])?;
+        buffer.write_all(name)?;
+        buffer.write_all(&[font.faces.len() as u8])?;
+        for face in &font.faces {
+            let length = u32::try_from(face.data.len())
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, format!("Font file too large to embed: {}", font.family)))?;
+            buffer.write_all(&face.weight_min.to_le_bytes())?;
+            buffer.write_all(&face.weight_max.to_le_bytes())?;
+            buffer.write_all(&[(face.italic as u8) << FONT_FACE_ITALIC])?;
+            buffer.write_all(&length.to_le_bytes())?;
+            buffer.write_all(&face.data)?;
+        }
+    }
+    Ok(())
 }
 
 // Encode base on each node 
@@ -551,8 +595,8 @@ mod tests {
         let bytes = result.unwrap();
         // Check magic bytes
         assert_eq!(&bytes[0..3], b"RDC");
-        // Check version
-        assert_eq!(bytes[3], VERSION);
+        // Check version: no embedded fonts, so the version before them.
+        assert_eq!(bytes[3], VERSION_WITHOUT_FONTS);
         // Node count sits after the v2 metadata block: view mode, flags, then the
         // length-prefixed header and footer strings.
         let node_count_at = 3 + 1 + 1 + 1 + 2 + 0 + 2 + 0;

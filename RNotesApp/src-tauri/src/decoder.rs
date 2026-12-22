@@ -1,4 +1,4 @@
-use crate::document_model::{Node, TextNode, TableRow, TableCell, ListItemNode, Alignment, ImageSize, DocumentMeta, ViewMode};
+use crate::document_model::{Node, TextNode, TableRow, TableCell, ListItemNode, Alignment, ImageSize, DocumentMeta, ViewMode, EmbeddedFont, EmbeddedFace};
 use std::io::{Cursor, Read, Result, Error, ErrorKind};
 
 // Every tag, flag bit and the version live in format.rs, shared with the other half.
@@ -12,7 +12,14 @@ pub fn decode_document(data: &[u8]) -> Result<Vec<Node>> {
 }
 
 
+#[allow(dead_code)]
 pub fn decode_document_with_meta(data: &[u8]) -> Result<(Vec<Node>, DocumentMeta)> {
+    let (nodes, meta, _fonts) = decode_document_with_fonts(data)?;
+    Ok((nodes, meta))
+}
+
+/// The whole document, including the fonts a v5 file carries (none for older versions).
+pub fn decode_document_with_fonts(data: &[u8]) -> Result<(Vec<Node>, DocumentMeta, Vec<EmbeddedFont>)> {
     let mut cursor = Cursor::new(data);
     
     // Read and verify magic bytes
@@ -74,8 +81,45 @@ pub fn decode_document_with_meta(data: &[u8]) -> Result<(Vec<Node>, DocumentMeta
         let node = decode_node(&mut cursor, version)?;
         nodes.push(node);
     }
-    
-    Ok((nodes, meta))
+
+    let fonts = if version >= 5 { decode_fonts(&mut cursor)? } else { Vec::new() };
+
+    Ok((nodes, meta, fonts))
+}
+
+fn decode_fonts(cursor: &mut Cursor<&[u8]>) -> Result<Vec<EmbeddedFont>> {
+    let family_count = read_u16(cursor)?;
+    let mut fonts = Vec::with_capacity(family_count as usize);
+    for _ in 0..family_count {
+        let mut name_len = [0u8; 1];
+        cursor.read_exact(&mut name_len)?;
+        let family = read_utf8_string(cursor, name_len[0] as usize)?;
+        let mut face_count = [0u8; 1];
+        cursor.read_exact(&mut face_count)?;
+        let mut faces = Vec::with_capacity(face_count[0] as usize);
+        for _ in 0..face_count[0] {
+            let weight_min = read_u16(cursor)?;
+            let weight_max = read_u16(cursor)?;
+            let mut flags = [0u8; 1];
+            cursor.read_exact(&mut flags)?;
+            let length = read_u32(cursor)? as usize;
+            // A damaged length must not turn into a multi-gigabyte allocation before read_exact fails.
+            let remaining = cursor.get_ref().len().saturating_sub(cursor.position() as usize);
+            if length > remaining {
+                return Err(Error::new(ErrorKind::UnexpectedEof, "Embedded font is cut short"));
+            }
+            let mut data = vec![0u8; length];
+            cursor.read_exact(&mut data)?;
+            faces.push(EmbeddedFace {
+                weight_min,
+                weight_max,
+                italic: flags[0] & (1 << FONT_FACE_ITALIC) != 0,
+                data,
+            });
+        }
+        fonts.push(EmbeddedFont { family, faces });
+    }
+    Ok(fonts)
 }
 
 fn decode_node(cursor: &mut Cursor<&[u8]>, version: u8) -> Result<Node> {
@@ -767,5 +811,54 @@ mod tests {
         } else {
             panic!("Expected UList node");
         }
+    }
+
+    fn one_paragraph() -> Vec<Node> {
+        vec![Node::Paragraph {
+            alignment: None,
+            children: vec![TextNode { text: "Hola".into(), font_family: Some("Mi Fuente".into()), ..Default::default() }],
+        }]
+    }
+
+    fn sample_fonts() -> Vec<EmbeddedFont> {
+        vec![EmbeddedFont {
+            family: "Mi Fuente".into(),
+            faces: vec![
+                EmbeddedFace { weight_min: 400, weight_max: 400, italic: false, data: vec![1, 2, 3, 4] },
+                EmbeddedFace { weight_min: 100, weight_max: 900, italic: true, data: vec![9; 300] },
+            ],
+        }]
+    }
+
+    #[test]
+    fn test_roundtrip_embedded_fonts() {
+        use crate::encoder::encode_document_with_fonts;
+        let encoded = encode_document_with_fonts(&one_paragraph(), &DocumentMeta::default(), &sample_fonts()).unwrap();
+        let (nodes, _meta, fonts) = decode_document_with_fonts(&encoded).unwrap();
+        assert_eq!(fonts, sample_fonts());
+        assert_eq!(nodes.len(), 1);
+    }
+
+    /// Without fonts the file is a plain v4 file — no font block — so RNotes 0.6 still opens it.
+    #[test]
+    fn test_document_without_fonts_is_written_as_v4() {
+        let bytes = encode_document(&one_paragraph()).unwrap();
+        assert_eq!(bytes[3], 4);
+        let (nodes, _meta, fonts) = decode_document_with_fonts(&bytes).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert!(fonts.is_empty());
+
+        use crate::encoder::encode_document_with_fonts;
+        let with_fonts = encode_document_with_fonts(&one_paragraph(), &DocumentMeta::default(), &sample_fonts()).unwrap();
+        assert_eq!(with_fonts[3], 5);
+    }
+
+    #[test]
+    fn test_damaged_font_length_is_an_error_not_an_allocation() {
+        use crate::encoder::encode_document_with_fonts;
+        let mut bytes = encode_document_with_fonts(&one_paragraph(), &DocumentMeta::default(), &sample_fonts()).unwrap();
+        // The last face is 300 bytes; cut into it.
+        bytes.truncate(bytes.len() - 10);
+        assert!(decode_document_with_fonts(&bytes).is_err());
     }
 }

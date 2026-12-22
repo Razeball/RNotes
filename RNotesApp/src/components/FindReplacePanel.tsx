@@ -56,7 +56,8 @@ const FindReplacePanel = ({ editor, isOpen, onClose, onMatchesChange }: FindRepl
       ReactEditor.focus(editor)
       const domRange = ReactEditor.toDOMRange(editor, range)
       const rect = domRange.getBoundingClientRect()
-      const container = document.querySelector('.editor-content') || document.querySelector('.pv-scroll-area')
+      // The scroll area around this editor, whichever view mode it is in.
+      const container = ReactEditor.toDOMNode(editor, editor).closest('.editor-content, .pv-scroll-area')
       if (container) {
         const containerRect = container.getBoundingClientRect()
         if (rect.top < containerRect.top || rect.bottom > containerRect.bottom) {

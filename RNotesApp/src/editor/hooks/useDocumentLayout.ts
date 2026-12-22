@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Editor, type Descendant } from "slate";
+import { ReactEditor } from "slate-react";
 import type { EditorInstance } from "../../editorActions";
 import type { TabData } from "../model";
 import { buildLineIndex, getVisualPosition, type LineEntry } from "../../services/lineIndex";
@@ -91,8 +92,13 @@ export function useDocumentLayout({
   // Ln/Col reports the *visual* line, so it needs line-box measurement in both modes. 
   useLayoutEffect(() => {
     if (activeTab.viewMode === 'document') return;
-    const editable = notepadRef.current?.querySelector('[data-slate-editor="true"]');
-    visualLinesRef.current = editable ? buildLineIndex(editor, editable as HTMLElement) : [];
+    let editable: HTMLElement | null = null;
+    try {
+      editable = ReactEditor.toDOMNode(editor, editor);
+    } catch {
+      // Not mounted yet.
+    }
+    visualLinesRef.current = editable && notepadRef.current?.contains(editable) ? buildLineIndex(editor, editable) : [];
     updateCursorPosition();
   }, [editor, editorVersion, activeTabId, activeTab.viewMode, zoomLevel, updateCursorPosition]);
 

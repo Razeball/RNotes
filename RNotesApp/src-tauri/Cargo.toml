@@ -1,6 +1,6 @@
 [package]
 name = "rnotesapp"
-version = "0.6.0"
+version = "0.7.0"
 description = "A note editor"
 authors = ["Razeball"]
 edition = "2024"
@@ -45,6 +45,12 @@ percent-encoding = "2"
 spellbook = "0.4.2"
 fontdb = "0.24.0"
 ttf-parser = "0.25.1"
+
+# PDF export and printing on Linux go through WebKitGTK's print operation. Same versions as wry
+# uses, so these are the crates Tauri already links rather than second copies.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"
+gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"

@@ -365,6 +365,17 @@
   max-width: 420px;
 }
 
+.rn-fonts-pending {
+  margin: 0 0 14px;
+  padding: 8px 12px 8px 28px;
+  background: var(--rn-bg-sunken);
+  border: 1px solid var(--rn-line-subtle);
+  border-radius: 6px;
+  color: var(--rn-text-strong);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
 .rn-fonts-confirm p {
   margin: 0 0 16px;
   line-height: 1.5;

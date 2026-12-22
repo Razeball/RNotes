@@ -1,0 +1,77 @@
+name: Check
+
+# Builds and tests on both release platforms on every push to main and every pull request, so a
+# break shows up here instead of halfway through a release. v0.6.0 failed on Linux only: a
+# dependency stopped compiling on the current stable Rust, and Windows never compiles the
+# Linux-only crates, so nothing local could have caught it. The Linux printing code is the same:
+# it only exists in a Linux build.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same runners release.yml builds on.
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: RNotesApp/src-tauri
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      - name: Install frontend dependencies
+        working-directory: RNotesApp
+        run: npm install
+
+      # Typecheck and build. The Rust side embeds dist/ at compile time, so this also has to come
+      # before any cargo command.
+      - name: Build frontend
+        working-directory: RNotesApp
+        run: npm run build
+
+      - name: Check translations
+        working-directory: RNotesApp
+        run: npm run i18n:check
+
+      - name: Check theme colours
+        working-directory: RNotesApp
+        run: npm run theme:check
+
+      - name: Rust tests
+        working-directory: RNotesApp/src-tauri
+        run: cargo test --locked

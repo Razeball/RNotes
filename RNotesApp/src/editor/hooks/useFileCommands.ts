@@ -1,4 +1,4 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { Element as SlateElement, Node as SlateNode } from "slate";
@@ -9,6 +9,7 @@ import { insertImage, type EditorInstance } from "../../editorActions";
 import { getCssPageSize, getPageModel } from "../../models/pageModel";
 import { describeOpenError, describeSaveError, type SaveOutcome } from "../../services/openErrors";
 import { clearPageSpacers, stripPageSpacers } from "../../services/pageSpacers";
+import { adoptDocumentFonts } from "../../services/fonts";
 import type { DocumentMeta, LoadedDocument, TabData } from "../model";
 
 /**
@@ -52,6 +53,7 @@ export function useFileCommands({
   const { t } = useTranslation();
   const notify = useAlert();
   const [printingOption, setPrintingOption] = useState(false);
+  const printStyleRef = useRef<HTMLStyleElement | null>(null);
 
   useEffect(() => {
     if (!settings.autoSaveEnabled) return;
@@ -146,9 +148,11 @@ export function useFileCommands({
     const pm = getPageModel(settings.pageSize);
     const toPt = (px: number) => Math.round(px * 72 / 96);
 
-    document.getElementById('rnotes-print-page-size')?.remove();
+    // The hook owns its print stylesheet, so it removes the one it added rather than searching the
+    // page for an id.
+    printStyleRef.current?.remove();
     const styleEl = document.createElement('style');
-    styleEl.id = 'rnotes-print-page-size';
+    printStyleRef.current = styleEl;
     styleEl.textContent =
       `@page { size: ${getCssPageSize(settings.pageSize)}; ` +
       `margin: ${toPt(pm.marginTop)}pt ${toPt(pm.marginRight)}pt ${toPt(pm.marginBottom)}pt ${toPt(pm.marginLeft)}pt; }\n` +
@@ -158,7 +162,10 @@ export function useFileCommands({
     const toInches = (px: number) => px / 96;
 
     return {
-      cleanup: () => document.getElementById('rnotes-print-page-size')?.remove(),
+      cleanup: () => {
+        styleEl.remove();
+        if (printStyleRef.current === styleEl) printStyleRef.current = null;
+      },
       restoreView: () => {
         setPrintingOption(false);
         if (wasNotepad) updateTab({ viewMode: 'notepad' });
@@ -241,7 +248,8 @@ export function useFileCommands({
         allLabel: t("All supported files"),
       });
       if (!opened) return;
-      const [loadedDocument, loadedName, meta] = opened;
+      const [loadedDocument, loadedName, meta, fonts] = opened;
+      adoptDocumentFonts(fonts);
       isInitialMount.current = true;
       updateTab({ 
         value: loadedDocument, 
@@ -298,7 +306,8 @@ export function useFileCommands({
         const tabId = useCurrent ? activeTabId : `tab-${++counter}`;
         try {
           if (!useCurrent) await invoke("create_tab", { tabId });
-          const [loadedDocument, loadedName, meta] = await invoke<LoadedDocument>("open_file_by_path", { tabId, filePath: file.path });
+          const [loadedDocument, loadedName, meta, fonts] = await invoke<LoadedDocument>("open_file_by_path", { tabId, filePath: file.path });
+          adoptDocumentFonts(fonts);
           const tab: TabData = {
             id: tabId,
             name: loadedName,

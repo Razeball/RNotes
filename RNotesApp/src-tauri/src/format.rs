@@ -8,7 +8,10 @@
 
 // Magic bytes and version
 pub const MAGIC: &[u8; 3] = b"RDC";
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
+/// What a document with no embedded fonts is written as. v5 only adds the font block, so a file
+/// without one is a valid v4 file — and stays readable by RNotes 0.6, which rejects any v5 file.
+pub const VERSION_WITHOUT_FONTS: u8 = 4;
 
 // Node type constants
 pub const NODE_PARAGRAPH: u8 = 0x01;
@@ -52,6 +55,9 @@ pub const STYLE_QUOTE: u8 = 4;
 pub const STYLE_CROSSED_OUT: u8 = 5;
 pub const STYLE_LINK: u8 = 6;
 
+// Embedded font faces (v5): bit positions in each face's flag byte.
+pub const FONT_FACE_ITALIC: u8 = 0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,9 +88,13 @@ mod tests {
             (STYLE_CROSSED_OUT, 5), (STYLE_LINK, 6),
         ];
 
-        for (actual, pinned) in node_types.iter().chain(&flags).chain(&image_formats).chain(&styles) {
+        let font_faces = [(FONT_FACE_ITALIC, 0)];
+
+        for (actual, pinned) in node_types.iter().chain(&flags).chain(&image_formats).chain(&styles).chain(&font_faces) {
             assert_eq!(actual, pinned);
         }
+        assert_eq!(VERSION, 5);
+        assert_eq!(VERSION_WITHOUT_FONTS, 4);
     }
 
     /// Two node types sharing a tag would decode one as the other; the same for two style bits.

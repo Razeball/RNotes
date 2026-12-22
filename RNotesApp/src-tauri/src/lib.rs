@@ -177,7 +177,7 @@ pub fn run() {
             main_window_ready, is_main_window_ready, close_splash_window,
             store_changelog, changelog_startup, changelog_for,
             fonts::font_library, fonts::set_enabled_fonts, fonts::import_fonts,
-            fonts::delete_font_family, fonts::system_fonts
+            fonts::delete_font_family, fonts::system_fonts, fonts::install_document_fonts
         ])
         .on_window_event(|window, event|{
             if let WindowEvent::CloseRequested { api, .. } = event {

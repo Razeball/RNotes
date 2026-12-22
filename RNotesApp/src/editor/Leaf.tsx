@@ -1,5 +1,6 @@
 import React from "react";
-import type { RenderLeafProps } from "slate-react";
+import { Editor, Element as SlateElement } from "slate";
+import { ReactEditor, useSlateStatic, type RenderLeafProps } from "slate-react";
 import Popup from "../components/Popup";
 import { cssFontFamily } from "../services/fonts";
 
@@ -8,6 +9,7 @@ import { cssFontFamily } from "../services/fonts";
  * squiggles — that are never saved.
  */
 export const Leaf = ({ attributes, children, leaf }: RenderLeafProps) => {
+  const editor = useSlateStatic();
   let styledChildren = children;
   if ((leaf as any).searchHighlight) {
     styledChildren = <span style={{ backgroundColor: (leaf as any).activeHighlight ? 'var(--rn-highlight-active)' : 'var(--rn-highlight)' }}>{styledChildren}</span>;
@@ -41,10 +43,20 @@ export const Leaf = ({ attributes, children, leaf }: RenderLeafProps) => {
     const handleClick = (e: React.MouseEvent) => {
       if (isInternalLink) {
         e.preventDefault();
+        // The target is the block whose `id` the link names, found in the document and then asked
+        // of Slate for its DOM node — not looked up by id in the page, where another tab's
+        // document, or anything else, could hold the same id.
         const targetId = leaf.href!.substring(1);
-        const targetElement = document.getElementById(targetId);
-        if (targetElement) {
-          targetElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const [target] = Editor.nodes(editor, {
+          at: [],
+          match: (node) => SlateElement.isElement(node) && 'id' in node && node.id === targetId,
+        });
+        if (target) {
+          try {
+            ReactEditor.toDOMNode(editor, target[0]).scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } catch {
+            // Not rendered (yet): nothing to scroll to.
+          }
         }
       }
     };

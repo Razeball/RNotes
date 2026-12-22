@@ -1,7 +1,9 @@
 use crate::document_model::{Node, TextNode, DocumentMeta, TableRow, ListItemNode};
 use crate::config::Config;
-use crate::encoder::encode_document_with_meta;
-use crate::decoder::decode_document_with_meta;
+use crate::encoder::encode_document_with_fonts;
+use crate::decoder::decode_document_with_fonts;
+use crate::document_model::EmbeddedFont;
+use crate::fonts::{adopt_document_fonts, fonts_for_document, FamilyView};
 use crate::markdown::{from_markdown, to_markdown};
 use rfd::FileDialog;
 use std::path::{Path, PathBuf};
@@ -165,7 +167,9 @@ fn encode_for_extension(extension: &str, document: &[Node], meta: &DocumentMeta)
                 .map(String::into_bytes)
                 .map_err(|e| format!("Serialize error: {}", e))
         }
-        _ => encode_document_with_meta(document, meta).map_err(|e| format!("Encode error: {}", e)),
+        // Only the binary format carries fonts; the imported ones the text uses go inside it.
+        _ => encode_document_with_fonts(document, meta, &fonts_for_document(document))
+            .map_err(|e| format!("Encode error: {}", e)),
     }
 }
 
@@ -236,7 +240,7 @@ pub fn save_tab_as(document: serde_json::Value, document_name: String, tab_id: S
 /// `all_label` is the caption of the combined filter, passed in by the frontend so it reads in the
 /// user's language; the per-format captions are format names and stay as they are.
 /// `None` when the dialog was cancelled, which is not an error.
-pub fn open_in_tab(tab_id: String, all_label: Option<String>, state: tauri::State<Config>) -> Result<Option<(Vec<Node>, String, DocumentMeta)>, String> {
+pub fn open_in_tab(tab_id: String, all_label: Option<String>, state: tauri::State<Config>) -> Result<Option<LoadedDocument>, String> {
     let all_label = all_label.unwrap_or_else(|| "All supported files".to_string());
     if let Some(path) = FileDialog::new()
         .set_title("Open File")
@@ -261,7 +265,7 @@ pub fn open_in_tab(tab_id: String, all_label: Option<String>, state: tauri::Stat
 
 /// Open silently a file by using a explicit path 
 #[tauri::command]
-pub fn open_file_by_path(tab_id: String, file_path: String, state: tauri::State<Config>) -> Result<(Vec<Node>, String, DocumentMeta), String> {
+pub fn open_file_by_path(tab_id: String, file_path: String, state: tauri::State<Config>) -> Result<LoadedDocument, String> {
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!("File not found: {}", file_path));
@@ -295,7 +299,12 @@ pub const NOT_A_DOCUMENT: &str = "rnotes:not-a-document";
 pub const DAMAGED_RDOCX: &str = "rnotes:damaged-rdocx";
 pub const INVALID_JSON: &str = "rnotes:invalid-json";
 
-fn load_file_from_path(path: &Path) -> Result<(Vec<Node>, String, DocumentMeta), String> {
+/// What opening answers: the nodes, the name, the view metadata, and the fonts that came inside
+/// the file and are not installed — registered for this session, for the frontend to load and to
+/// offer installing.
+pub type LoadedDocument = (Vec<Node>, String, DocumentMeta, Vec<FamilyView>);
+
+fn load_file_from_path(path: &Path) -> Result<LoadedDocument, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Error reading file: {}", e))?;
     let extension = path
         .extension()
@@ -303,7 +312,7 @@ fn load_file_from_path(path: &Path) -> Result<(Vec<Node>, String, DocumentMeta),
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
 
-    let (mut document, meta) = read_document(&bytes, &extension).map_err(str::to_string)?;
+    let (mut document, meta, fonts) = read_document_with_fonts(&bytes, &extension).map_err(str::to_string)?;
 
     if document.is_empty() {
         document.push(empty_paragraph());
@@ -313,13 +322,20 @@ fn load_file_from_path(path: &Path) -> Result<(Vec<Node>, String, DocumentMeta),
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_default();
-    Ok((document, name, meta))
+    Ok((document, name, meta, adopt_document_fonts(fonts)))
 }
 
 
+#[cfg(test)]
 pub(crate) fn read_document(bytes: &[u8], extension: &str) -> Result<(Vec<Node>, DocumentMeta), &'static str> {
+    read_document_with_fonts(bytes, extension).map(|(nodes, meta, _fonts)| (nodes, meta))
+}
+
+/// Only a `.rdocx` can carry fonts; every other format answers an empty list.
+pub(crate) fn read_document_with_fonts(bytes: &[u8], extension: &str) -> Result<(Vec<Node>, DocumentMeta, Vec<EmbeddedFont>), &'static str> {
+    let no_fonts = |(nodes, meta)| (nodes, meta, Vec::new());
     if bytes.starts_with(b"RDC") {
-        if let Ok(decoded) = decode_document_with_meta(bytes) {
+        if let Ok(decoded) = decode_document_with_fonts(bytes) {
             return Ok(decoded);
         }
         if extension == "rdocx" {
@@ -342,6 +358,7 @@ pub(crate) fn read_document(bytes: &[u8], extension: &str) -> Result<(Vec<Node>,
             _ => Err(NOT_A_DOCUMENT),
         },
     }
+    .map(no_fonts)
 }
 
 fn as_text(bytes: &[u8]) -> Option<&str> {
@@ -458,6 +475,7 @@ pub fn export_to_file(document: serde_json::Value, document_name: String, format
 #[cfg(test)]
 mod detection_tests {
     use super::*;
+    use crate::encoder::encode_document_with_meta;
 
     fn rdocx_bytes() -> Vec<u8> {
         let nodes = vec![Node::Paragraph { alignment: None, children: vec![plain_text("hello")] }];
@@ -540,7 +558,7 @@ mod detection_tests {
         std::fs::write(&path, rdocx_bytes()).unwrap();
         std::fs::remove_file(dir.join("note.json")).ok();
 
-        let (nodes, name, _) = load_file_from_path(&path).unwrap();
+        let (nodes, name, _, _) = load_file_from_path(&path).unwrap();
         assert_eq!(first_text(&nodes), "hello");
         assert_eq!(name, "note");
         std::fs::remove_dir_all(&dir).ok();
@@ -553,7 +571,7 @@ mod detection_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("empty.txt");
         std::fs::write(&path, "").unwrap();
-        let (nodes, _, _) = load_file_from_path(&path).unwrap();
+        let (nodes, _, _, _) = load_file_from_path(&path).unwrap();
         assert_eq!(nodes.len(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }

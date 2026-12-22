@@ -2,6 +2,7 @@ import type { BaseEditor, Descendant } from "slate";
 import type { ReactEditor } from "slate-react";
 import type { HistoryEditor } from "slate-history";
 import type { ViewMode } from "../components/Settings";
+import type { ImportedFamily } from "../services/fonts";
 
 /**
  * The editor's document model on the TypeScript side: the element and text shapes Slate holds, and
@@ -85,8 +86,11 @@ export interface DocumentMeta {
   footer_text: string;
 }
 
-/** What `open_in_tab` and `open_file_by_path` answer: the nodes, the name, and the view metadata. */
-export type LoadedDocument = [Descendant[], string, DocumentMeta];
+/**
+ * What `open_in_tab` and `open_file_by_path` answer: the nodes, the name, the view metadata, and the
+ * fonts that came inside the file and are not installed (see `adoptDocumentFonts`).
+ */
+export type LoadedDocument = [Descendant[], string, DocumentMeta, ImportedFamily[]];
 
 export interface TabData {
   id: string;

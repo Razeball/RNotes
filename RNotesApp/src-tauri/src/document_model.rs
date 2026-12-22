@@ -13,6 +13,25 @@ impl Default for ViewMode {
     }
 }
 
+/// A font family carried inside a `.rdocx` (format v5), so the document looks the same on a machine
+/// that never had the font. Only fonts the user imported travel this way: the bundled ones ship with
+/// every RNotes, and system fonts are often not licensed for redistribution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddedFont {
+    pub family: String,
+    pub faces: Vec<EmbeddedFace>,
+}
+
+/// One face of an embedded family: the font file's bytes as they were imported, plus what the
+/// frontend needs to register it without parsing it again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddedFace {
+    pub weight_min: u16,
+    pub weight_max: u16,
+    pub italic: bool,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct DocumentMeta {
     #[serde(default)]
@@ -152,7 +171,7 @@ pub enum Alignment {
     Justify,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct TextNode {
     pub text: String,
     pub bold: Option<bool>,

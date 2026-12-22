@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use rfd::FileDialog;
 use serde::{Deserialize, Serialize};
 
 use crate::config::strip_bom;
+use crate::document_model::{EmbeddedFace, EmbeddedFont, Node, TextNode};
 use crate::file_handler::write_atomically;
 
 const FONT_EXTENSIONS: [&str; 2] = ["ttf", "otf"];
@@ -79,6 +81,16 @@ fn fonts_dir() -> PathBuf {
     let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("RNotesApp");
     path.push("fonts");
+    path
+}
+
+/// Where the fonts that arrived inside an opened document are kept while RNotes runs. They are not
+/// part of the library, so the font window does not list them; the folder is emptied the first time
+/// it is used in a session.
+fn document_fonts_dir() -> PathBuf {
+    let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    path.push("RNotesApp");
+    path.push("document-fonts");
     path
 }
 
@@ -317,6 +329,192 @@ pub fn delete_font_family(name: String) -> Result<(), String> {
     write_library(&dir, &library)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Fonts inside documents
+// ---------------------------------------------------------------------------------------------
+
+/// The fonts that came inside the documents opened this session and are not in the library,
+/// stored the same way the library stores its own. Saving a document that uses one of them embeds
+/// it again from here, so it is never lost by being opened on a machine that lacks it.
+struct DocumentFonts {
+    dir: PathBuf,
+    library: FontLibrary,
+}
+
+fn document_fonts() -> MutexGuard<'static, DocumentFonts> {
+    static CELL: OnceLock<Mutex<DocumentFonts>> = OnceLock::new();
+    CELL.get_or_init(|| {
+        let dir = document_fonts_dir();
+        // Whatever a previous session left behind belongs to documents that are no longer open.
+        let _ = fs::remove_dir_all(&dir);
+        Mutex::new(DocumentFonts { dir, library: FontLibrary::default() })
+    })
+    .lock()
+    .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn collect_runs(runs: &[TextNode], used: &mut BTreeMap<String, String>) {
+    for run in runs {
+        if let Some(name) = run.font_family.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            used.entry(name.to_lowercase()).or_insert_with(|| name.to_string());
+        }
+    }
+}
+
+/// Every font family a document's text uses, keyed by its lower-cased name. Exhaustive on purpose:
+/// a new node type that holds text has to say here whether its fonts travel with the document.
+pub fn used_font_families(nodes: &[Node]) -> BTreeMap<String, String> {
+    let mut used = BTreeMap::new();
+    for node in nodes {
+        match node {
+            Node::Paragraph { children, .. }
+            | Node::Header { children, .. }
+            | Node::Header2 { children, .. }
+            | Node::Header3 { children, .. }
+            | Node::Header4 { children, .. }
+            | Node::ListItem { children, .. }
+            | Node::Check { children, .. }
+            | Node::Image { children, .. }
+            | Node::TableCell { children } => collect_runs(children, &mut used),
+            Node::UList { children, .. } | Node::OList { children, .. } => {
+                children.iter().for_each(|item| collect_runs(&item.children, &mut used))
+            }
+            Node::Table { children } => children
+                .iter()
+                .flat_map(|row| &row.children)
+                .for_each(|cell| collect_runs(&cell.children, &mut used)),
+            Node::TableRow { children } => children.iter().for_each(|cell| collect_runs(&cell.children, &mut used)),
+        }
+    }
+    used
+}
+
+/// The families of `library` that `wanted` names, read into memory. Found names are taken out of
+/// `wanted`, so a second source is only asked for what the first did not have.
+fn embed_from(dir: &Path, library: &FontLibrary, wanted: &mut BTreeMap<String, String>) -> Vec<EmbeddedFont> {
+    let mut fonts = Vec::new();
+    for family in &library.families {
+        if wanted.remove(&family.name.to_lowercase()).is_none() {
+            continue;
+        }
+        let faces: Vec<EmbeddedFace> = family
+            .faces
+            .iter()
+            .filter_map(|face| {
+                Some(EmbeddedFace {
+                    weight_min: face.weight_min,
+                    weight_max: face.weight_max,
+                    italic: face.italic,
+                    data: fs::read(dir.join(&face.file)).ok()?,
+                })
+            })
+            .collect();
+        if !faces.is_empty() {
+            fonts.push(EmbeddedFont { family: family.name.clone(), faces });
+        }
+    }
+    fonts
+}
+
+/// The fonts to save inside a `.rdocx`: the imported families its text uses, from the library or,
+/// failing that, from the fonts that arrived inside documents this session. Bundled and system
+/// fonts are never embedded — the first ship with every RNotes, the second are often not licensed
+/// for redistribution.
+pub fn fonts_for_document(nodes: &[Node]) -> Vec<EmbeddedFont> {
+    let mut wanted = used_font_families(nodes);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let dir = fonts_dir();
+    let mut fonts = embed_from(&dir, &read_library(&dir), &mut wanted);
+    if !wanted.is_empty() {
+        let cache = document_fonts();
+        fonts.extend(embed_from(&cache.dir, &cache.library, &mut wanted));
+    }
+    fonts
+}
+
+/// `.otf` for CFF outlines (`OTTO`), `.ttf` for everything else; the webview sniffs the bytes
+/// anyway, but an installed copy keeps the extension a font manager expects.
+fn extension_for(data: &[u8]) -> &'static str {
+    if data.starts_with(b"OTTO") { "otf" } else { "ttf" }
+}
+
+/// Writes the faces of `font` into `dir` and records them in `library`, skipping faces it already
+/// has. Pure apart from the file system, like `import_into`.
+fn store_embedded(dir: &Path, library: &mut FontLibrary, font: &EmbeddedFont) -> Result<(), String> {
+    let index = match library.families.iter().position(|f| f.name.eq_ignore_ascii_case(&font.family)) {
+        Some(index) => index,
+        None => {
+            library.families.push(StoredFamily { name: font.family.clone(), faces: Vec::new() });
+            library.families.len() - 1
+        }
+    };
+    let family = &mut library.families[index];
+    let folder = folder_for(&family.name);
+    fs::create_dir_all(dir.join(&folder)).map_err(|e| e.to_string())?;
+    for face in &font.faces {
+        let known = family.faces.iter().any(|stored| {
+            stored.weight_min == face.weight_min && stored.weight_max == face.weight_max && stored.italic == face.italic
+        });
+        if known {
+            continue;
+        }
+        let file = format!("{folder}/{}-{}-{}{}.{}", folder, face.weight_min, face.weight_max, if face.italic { "-italic" } else { "" }, extension_for(&face.data));
+        fs::write(dir.join(&file), &face.data).map_err(|e| e.to_string())?;
+        family.faces.push(StoredFace { file, weight_min: face.weight_min, weight_max: face.weight_max, italic: face.italic });
+    }
+    Ok(())
+}
+
+/// Takes in the fonts an opened document carries. A family the library already has is left alone —
+/// the installed copy is used. The rest are kept for this session and returned, with their paths,
+/// for the frontend to register and to offer installing.
+pub fn adopt_document_fonts(fonts: Vec<EmbeddedFont>) -> Vec<FamilyView> {
+    if fonts.is_empty() {
+        return Vec::new();
+    }
+    let installed = read_library(&fonts_dir());
+    let mut cache = document_fonts();
+    let DocumentFonts { dir, library } = &mut *cache;
+    let mut adopted = Vec::new();
+    for font in fonts {
+        if installed.families.iter().any(|f| f.name.eq_ignore_ascii_case(&font.family)) {
+            continue;
+        }
+        if let Err(error) = store_embedded(dir, library, &font) {
+            eprintln!("Could not keep the font {} from a document: {error}", font.family);
+            continue;
+        }
+        adopted.push(font.family.to_lowercase());
+    }
+    view_of(dir, FontLibrary { enabled: None, families: library.families.clone() })
+        .families
+        .into_iter()
+        .filter(|family| adopted.contains(&family.name.to_lowercase()))
+        .collect()
+}
+
+/// Copies fonts that came inside a document into the library, as if the user had imported them.
+#[tauri::command]
+pub fn install_document_fonts(names: Vec<String>) -> Result<ImportReport, String> {
+    let sources: Vec<PathBuf> = {
+        let cache = document_fonts();
+        cache
+            .library
+            .families
+            .iter()
+            .filter(|family| names.iter().any(|name| name.eq_ignore_ascii_case(&family.name)))
+            .flat_map(|family| family.faces.iter().map(|face| cache.dir.join(&face.file)))
+            .collect()
+    };
+    let dir = fonts_dir();
+    let mut library = read_library(&dir);
+    let report = import_into(&dir, &mut library, &sources);
+    write_library(&dir, &library)?;
+    Ok(report)
+}
+
 /// A system family as the font window lists it. `italic` says whether any of its faces is italic
 /// or oblique; without one the webview would slant the upright face, which is not the font.
 #[derive(Debug, Serialize)]
@@ -442,5 +640,68 @@ mod tests {
     fn a_library_without_an_enabled_list_reads_as_none() {
         let library: FontLibrary = serde_json::from_str(r#"{"families":[]}"#).unwrap();
         assert_eq!(library.enabled, None);
+    }
+
+    fn run(text: &str, font: Option<&str>) -> TextNode {
+        TextNode { text: text.into(), font_family: font.map(str::to_string), ..Default::default() }
+    }
+
+    #[test]
+    fn finds_the_fonts_used_anywhere_in_a_document() {
+        use crate::document_model::{ListItemNode, TableCell, TableRow};
+        let nodes = vec![
+            Node::Paragraph { alignment: None, children: vec![run("a", Some("Arimo")), run("b", None)] },
+            Node::UList {
+                alignment: None,
+                children: vec![ListItemNode { node_type: "list-item".into(), alignment: None, children: vec![run("c", Some("Tinos"))] }],
+            },
+            Node::Table {
+                children: vec![TableRow {
+                    node_type: "table-row".into(),
+                    children: vec![TableCell { node_type: "table-cell".into(), children: vec![run("d", Some("arimo"))] }],
+                }],
+            },
+        ];
+        let used = used_font_families(&nodes);
+        assert_eq!(used.keys().cloned().collect::<Vec<_>>(), vec!["arimo", "tinos"]);
+    }
+
+    /// What one machine embeds is what the next one stores and can embed again: the round trip a
+    /// document makes when it is opened somewhere without the font and saved again.
+    #[test]
+    fn embedded_fonts_survive_being_stored_and_embedded_again() {
+        let source = temp_dir("embed-source");
+        let mut library = FontLibrary::default();
+        import_into(&source, &mut library, &font_files_in(&bundled("Tinos")));
+
+        let mut wanted = BTreeMap::from([("tinos".to_string(), "Tinos".to_string()), ("arial".to_string(), "Arial".to_string())]);
+        let embedded = embed_from(&source, &library, &mut wanted);
+        assert_eq!(embedded.len(), 1);
+        assert_eq!(embedded[0].faces.len(), 4);
+        // Not in the library, so not embedded: a system font stays out of the file.
+        assert_eq!(wanted.keys().cloned().collect::<Vec<_>>(), vec!["arial"]);
+
+        let cache = temp_dir("embed-cache");
+        let mut stored = FontLibrary::default();
+        store_embedded(&cache, &mut stored, &embedded[0]).unwrap();
+        // Storing twice adds nothing.
+        store_embedded(&cache, &mut stored, &embedded[0]).unwrap();
+        assert_eq!(stored.families[0].faces.len(), 4);
+
+        let mut wanted = BTreeMap::from([("tinos".to_string(), "Tinos".to_string())]);
+        let again = embed_from(&cache, &stored, &mut wanted);
+        assert_eq!(again, embedded);
+
+        // And the stored files are real fonts the library can import.
+        let target = temp_dir("embed-install");
+        let mut installed = FontLibrary::default();
+        let files: Vec<PathBuf> = stored.families[0].faces.iter().map(|face| cache.join(&face.file)).collect();
+        let report = import_into(&target, &mut installed, &files);
+        assert_eq!(report.added, vec!["Tinos"]);
+        assert_eq!(installed.families[0].faces.len(), 4);
+
+        for dir in [source, cache, target] {
+            fs::remove_dir_all(dir).ok();
+        }
     }
 }

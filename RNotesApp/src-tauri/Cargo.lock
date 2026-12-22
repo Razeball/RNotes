@@ -3677,11 +3677,12 @@ dependencies = [
 
 [[package]]
 name = "rnotesapp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arboard",
  "dirs 5.0.1",
  "fontdb",
+ "gtk",
  "image",
  "percent-encoding",
  "rfd",
@@ -3699,6 +3700,7 @@ dependencies = [
  "tauri-plugin-updater",
  "ttf-parser",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "windows-core 0.61.2",
 ]

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
-import { Editable, RenderElementProps, RenderLeafProps, useSlateStatic } from 'slate-react';
+import { Editable, ReactEditor, RenderElementProps, RenderLeafProps, useSlateStatic } from 'slate-react';
 import { Range as SlateRange, NodeEntry } from 'slate';
 import { getPageModel, getContentHeight, type PageSize } from '../models/pageModel';
 import { paginate, ROW_GAP_ATTR, type PaginationResult, type PageBreak } from '../services/pagination';
@@ -159,8 +159,14 @@ const PageView: React.FC<PageViewProps> = ({
     const surface = surfaceRef.current;
     if (!surface) return;
 
-    const editable = surface.querySelector('[data-slate-editor="true"]') as HTMLElement | null;
-    if (!editable) return;
+    // Slate's own handle on its editable, rather than a selector into the surface's markup.
+    let editable: HTMLElement;
+    try {
+      editable = ReactEditor.toDOMNode(editor, editor);
+    } catch {
+      return;
+    }
+    if (!surface.contains(editable)) return;
     
     if (printing) {
       applyBlockBreaks(editable, []);

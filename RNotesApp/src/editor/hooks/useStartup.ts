@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { applyTheme, type AppSettings } from "../../components/Settings";
 import { activatePreferredUserLanguage } from "../../i18n";
 import type { LoadedDocument, TabData } from "../model";
-import { loadFontLibrary } from "../../services/fonts";
+import { adoptDocumentFonts, loadFontLibrary } from "../../services/fonts";
 
 /**
  * Runs once at launch: loads the settings from Rust, applies the theme and language, then reopens
@@ -56,7 +56,8 @@ export function useStartup({
                 counter++;
                 try {
                   await invoke("create_tab", { tabId });
-                  const [loadedDocument, loadedName, meta] = await invoke<LoadedDocument>("open_file_by_path", { tabId, filePath });
+                  const [loadedDocument, loadedName, meta, fonts] = await invoke<LoadedDocument>("open_file_by_path", { tabId, filePath });
+                  adoptDocumentFonts(fonts);
                   const newTab: TabData = {
                     id: tabId,
                     name: loadedName,
@@ -86,7 +87,8 @@ export function useStartup({
             counter++;
             try {
               await invoke("create_tab", { tabId });
-              const [loadedDocument, loadedName, meta] = await invoke<LoadedDocument>("open_file_by_path", { tabId, filePath: startupFile });
+              const [loadedDocument, loadedName, meta, fonts] = await invoke<LoadedDocument>("open_file_by_path", { tabId, filePath: startupFile });
+              adoptDocumentFonts(fonts);
               const newTab: TabData = {
                 id: tabId,
                 name: loadedName,

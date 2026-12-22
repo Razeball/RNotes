@@ -4,6 +4,7 @@ import "./App.css";
 import Editor from "./Editor"
 import UpdateChecker from "./components/UpdateChecker"
 import { AlertProvider } from "./components/Notice"
+import DocumentFontsPrompt from "./components/DocumentFontsPrompt"
 
 
 function App() {
@@ -18,6 +19,7 @@ function App() {
         <UpdateChecker />
         <Editor/>
       </main>
+      <DocumentFontsPrompt />
     </AlertProvider>
   );
 }
