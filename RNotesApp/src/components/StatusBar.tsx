@@ -1,8 +1,13 @@
 import { useTranslation } from 'react-i18next';
 import React from 'react';
+import type { TextStats, TextUnit } from '../services/textStats';
 
 interface StatusBarProps {
-  characterCount: number;
+  /** Which of the two counts to show, chosen in Settings. */
+  counter: TextUnit;
+  total: TextStats;
+  /** `null` when nothing is selected. */
+  selected: TextStats | null;
   line: number;
   column: number;
   isSaved: boolean;
@@ -13,13 +18,23 @@ interface StatusBarProps {
   onZoomReset?: () => void;
 }
 
-const StatusBar: React.FC<StatusBarProps> = ({ characterCount, line, column, isSaved, typeSpeed, showTypeSpeed, pageCount, zoomLevel, onZoomReset }) => {
+const StatusBar: React.FC<StatusBarProps> = ({ counter, total, selected, line, column, isSaved, typeSpeed, showTypeSpeed, pageCount, zoomLevel, onZoomReset }) => {
   const { t } = useTranslation();
   return (
     <div className="status-bar">
       <div className="status-item">
-        <span className="status-label">{t('Characters:')}</span>
-        <span className="status-value">{characterCount}</span>
+        {selected ? (
+          <span className="status-value">
+            {counter === 'words'
+              ? t('{{selected}} of {{count}} words', { selected: selected.words, count: total.words })
+              : t('{{selected}} of {{count}} characters', { selected: selected.characters, count: total.characters })}
+          </span>
+        ) : (
+          <>
+            <span className="status-label">{counter === 'words' ? t('Words:') : t('Characters:')}</span>
+            <span className="status-value">{total[counter]}</span>
+          </>
+        )}
       </div>
       <div className="status-item">
         <span className="status-label">{t('Ln')}</span>

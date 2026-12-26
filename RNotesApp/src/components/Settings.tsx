@@ -5,6 +5,7 @@ import '../styles/Settings.css';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import type { PageSize } from '../models/pageModel';
+import type { TextUnit } from '../services/textStats';
 import { Trans } from 'react-i18next';
 import { SUPPORTED_LANGUAGES, 	activatePreferredUserLanguage } from '../i18n';
 import { ReleaseContentDialog } from './ReleaseNotes';
@@ -45,6 +46,7 @@ export interface AppSettings {
   keySoundEnabled: boolean;
   theme: ThemeName;
   runInBackground: boolean;
+  textCounter: TextUnit;
 }
 
 export const defaultSettings: AppSettings = {
@@ -61,6 +63,7 @@ export const defaultSettings: AppSettings = {
   keySoundEnabled: true,
   theme: 'dark',
   runInBackground: false,
+  textCounter: 'characters',
 };
 
 interface SettingsProps {
@@ -722,6 +725,7 @@ creación de este diccionario. Se agradece especialmente a:
       typing_sound_enable: newSettings.keySoundEnabled,
       theme: newSettings.theme,
       run_in_background: newSettings.runInBackground,
+      text_counter: newSettings.textCounter,
     }}).catch((err) => console.error("Failed to save settings:", err));
   };
 
@@ -892,6 +896,28 @@ creación de este diccionario. Se agradece especialmente a:
               />
               <span className="toggle-slider"></span>
             </label>
+          </div>
+        </div>
+
+        <div className="settings-section">
+          <div className="settings-row">
+            <div className="settings-info">
+              <span className="settings-label">{t("Text Counter")}</span>
+              <span className="settings-description">
+                {t("What the status bar counts. With text selected, it shows how much of the total is selected.")}</span>
+            </div>
+            <div className="view-mode-options">
+              <button
+                className={`interval-button ${settings.textCounter === 'characters' ? 'active' : ''}`}
+                onClick={() => updateSetting('textCounter', 'characters')}
+              >
+                {t("Characters")}</button>
+              <button
+                className={`interval-button ${settings.textCounter === 'words' ? 'active' : ''}`}
+                onClick={() => updateSetting('textCounter', 'words')}
+              >
+                {t("Words")}</button>
+            </div>
           </div>
         </div>
 

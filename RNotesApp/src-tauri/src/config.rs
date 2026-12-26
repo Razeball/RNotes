@@ -43,10 +43,17 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default)]
     pub run_in_background: bool,
+    /// What the status bar counts: `characters` or `words`.
+    #[serde(default = "default_text_counter")]
+    pub text_counter: String,
 }
 
 fn default_theme() -> String {
     "dark".to_string()
+}
+
+fn default_text_counter() -> String {
+    "characters".to_string()
 }
 
 fn default_true() -> bool {
@@ -74,6 +81,7 @@ impl Default for AppSettings {
             typing_sound_enable: true,
             theme: default_theme(),
             run_in_background: false,
+            text_counter: default_text_counter(),
         }
     }
 }
@@ -478,5 +486,22 @@ mod changelog_tests {
         let startup = StoredChangelog::startup_in(dir.path(), "0.6.0");
         assert!(startup.body.is_none());
         assert_eq!(StoredChangelog::body_for_in(dir.path(), "0.6.0"), None);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    /// A field without a serde default makes the whole file fail to parse, and every setting
+    /// silently goes back to its default on the first launch after an update.
+    #[test]
+    fn settings_saved_before_the_text_counter_still_load() {
+        let mut saved = serde_json::to_value(AppSettings { theme: "red".into(), ..Default::default() }).unwrap();
+        saved.as_object_mut().unwrap().remove("text_counter");
+
+        let settings: AppSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(settings.text_counter, "characters");
+        assert_eq!(settings.theme, "red");
     }
 }

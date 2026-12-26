@@ -1,18 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Editor, type Descendant } from "slate";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Editor } from "slate";
 import { ReactEditor } from "slate-react";
 import type { EditorInstance } from "../../editorActions";
 import type { TabData } from "../model";
 import { buildLineIndex, getVisualPosition, type LineEntry } from "../../services/lineIndex";
 import type { PaginationResult } from "../../services/pagination";
 import { clearPageSpacers, reconcilePageSpacers, textOffsetOfPoint } from "../../services/pageSpacers";
+import { countSelection, countText } from "../../services/textStats";
 
 /** How many spacer rewrite are allowed per user edit. */
 const MAX_SPACER_REWRITE_PER_EDIT = 4;
 
 /**
  * What the status bar and the document view need to know about the layout: the caret's *visual*
- * line and column, the character count, and the page-spacer bookkeeping that keeps pagination from
+ * line and column, the text counts, and the page-spacer bookkeeping that keeps pagination from
  * being mistaken for an edit.
  *
  * `spacerVoidRef` is raised whenever spacers are inserted or cleared, so the content-changed check
@@ -33,7 +34,6 @@ export function useDocumentLayout({
   zoomLevel: number;
 }) {
   const [cursorPosition, setCursorPosition] = useState({ line: 1, column: 1 });
-  const [characterCount, setCharacterCount] = useState(0);
   const visualLinesRef = useRef<LineEntry[]>([]);
   const notepadRef = useRef<HTMLDivElement>(null);
   // mark the tab dirty so it can diferentiate that gaps are layout not content.
@@ -41,18 +41,13 @@ export function useDocumentLayout({
   // Capping the rewrites per user edit means so the worst case is stale pagination
   const reconcileCapRef = useRef(0);
 
-  const calculateCharacterCount = useCallback((nodes: Descendant[]): number => {
-    let count = 0;
-    const countText = (node: any) => {
-      if ('text' in node) {
-        count += node.text.length;
-      } else if ('children' in node) {
-        node.children.forEach(countText);
-      }
-    };
-    nodes.forEach(countText);
-    return count;
-  }, []);
+  const textTotal = useMemo(() => countText(activeTab.value), [activeTab.value]);
+  // The editor is mutated in place, so `editorVersion` — raised on every change, selection
+  // included — is what says there is something new to read.
+  const textSelected = useMemo(
+    () => countSelection(editor.children, editor.selection),
+    [editor, editorVersion]
+  );
 
   const updateCursorPosition = useCallback(() => {
     const { selection } = editor;
@@ -107,13 +102,10 @@ export function useDocumentLayout({
     if (clearPageSpacers(editor)) spacerVoidRef.current = true;
   }, [editor, activeTab.viewMode, activeTab.value]);
 
-  useEffect(() => {
-    setCharacterCount(calculateCharacterCount(activeTab.value));
-  }, [activeTab.value, calculateCharacterCount]);
-
   return {
     cursorPosition,
-    characterCount,
+    textTotal,
+    textSelected,
     notepadRef,
     spacerVoidRef,
     reconcileCapRef,

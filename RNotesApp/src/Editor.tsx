@@ -94,7 +94,8 @@ const MySlateEditor = () => {
   } = useSpellcheckUi({ editor, settings, settingsRef, editorVersion, activeTabId, handleCloseContextMenu });
   const {
     cursorPosition,
-    characterCount,
+    textTotal,
+    textSelected,
     notepadRef,
     spacerVoidRef,
     reconcileCapRef,
@@ -312,7 +313,9 @@ const MySlateEditor = () => {
       </div>
       <DropOverlay onDrop={handleDroppedFiles} />
       <StatusBar
-        characterCount={characterCount}
+        counter={settings.textCounter}
+        total={textTotal}
+        selected={textSelected}
         line={cursorPosition.line}
         column={cursorPosition.column}
         isSaved={!activeTab.changed}
